@@ -1,0 +1,977 @@
+{
+  "name": "Quote emails to CRM",
+  "nodes": [
+    {
+      "id": "4000",
+      "name": "New email",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        -112
+      ],
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "value": 5,
+              "unit": "minutes"
+            }
+          ]
+        },
+        "event": "messageReceived",
+        "simple": true,
+        "maxResults": 20,
+        "filters": {
+          "q": "to:quotes@example.com -from:me",
+          "readStatus": "both"
+        }
+      },
+      "notes": "Only a bell. The next node decides which emails to read."
+    },
+    {
+      "id": "4001",
+      "name": "Every 3 hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        112
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 3,
+              "triggerAtMinute": 3
+            }
+          ]
+        }
+      },
+      "notes": "Picks up anything that was missed or failed. At 3 minutes past, so it never starts together with New email."
+    },
+    {
+      "id": "4002",
+      "name": "Find emails not done yet",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        272,
+        0
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 20,
+        "simple": false,
+        "filters": {
+          "q": "to:quotes@example.com -from:me newer_than:7d -label:quotes-draft-ready -label:quotes-needs-a-person -label:quotes-not-a-quote",
+          "readStatus": "both"
+        },
+        "options": {}
+      },
+      "notes": "An email without one of the three labels is not done yet. Change the address here, in New email and in Write a draft reply.",
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "4003",
+      "name": "Make plain text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "// Every email as plain text. Without this, n8n leaves some HTML emails empty (a logo in the signature is enough)\n// and glues table cells together: \"Box 10\" and \"200\" became \"Box 10200\".\nconst SIGNS = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '\"', apos: \"'\", pound: '\\u00a3', euro: '\\u20ac', ndash: '-', mdash: '-',\n  lsquo: \"'\", rsquo: \"'\", ldquo: '\"', rdquo: '\"', hellip: '...', bull: '-', middot: '-', times: 'x', deg: '\\u00b0', szlig: '\\u00df' };\nconst ACCENTS = { grave: '\\u0300', acute: '\\u0301', circ: '\\u0302', tilde: '\\u0303', uml: '\\u0308', ring: '\\u030a', cedil: '\\u0327' };\n\n// The text part is used as it is, unless the end of one table cell and the start of the next one stand in it as one word.\nfunction plainText({ text, html }) {\n  if (!html) return text ?? '';\n  const fromHtml = readHtml(html);\n  const seams = new Set(fromHtml.split('\\n').flatMap((line) => line.split('|').map((cell, i, row) => {\n    const end = i ? row[i - 1].trim().split(' ').pop() : '', start = cell.trim().split(' ')[0];\n    return end && start && end + start;\n  })));\n  const isGlued = [...seams].slice(0, 500).some((seam) => seam && text?.includes(seam));  // 500 keeps a huge email quick\n  return !text?.trim() || isGlued ? fromHtml : text;\n}\n\nfunction readHtml(html) {\n  // The ends added here close anything left open, so that a broken email cannot keep the search going forever.\n  return `${html}--></style></script></title>`\n    .replace(/<!--[\\s\\S]*?-->|<(style|script|title)\\b[\\s\\S]*?<\\/\\1\\s*>/gi, '').replace(/-->(<\\/\\w+>)*$/, '')\n    .replace(/\\s+/g, ' ')\n    .replace(/<blockquote\\b[^<>]*>/gi, '\\n> ')\n    // Some mail programs leave out the end of a cell or a row.\n    .replace(/<t[dh]\\b[^<>]*>(?:(?!<\\/?(?:t[dhr]|table)\\b)[\\s\\S])*(?=<(?:t[dhr]\\b|\\/tr|\\/table))/gi, '$&</td>')\n    .replace(/<\\/tr\\s*>\\s*(?=<tr\\b)/gi, '').replace(/<tr\\b[^<>]*>/gi, '\\n')\n    .replace(/<\\/t[dh]\\s*>/gi, ' | ')\n    .replace(/<[bh]r\\b[^<>]*>|<\\/(p|div|tr|li|h\\d|table|blockquote)\\s*>/gi, '\\n')\n    .replace(/<[^<>]*>/g, '')\n    .replace(/&#(?:x([\\da-f]{1,6})|(\\d{1,7}));/gi, (whole, hex, n) => { const c = hex ? parseInt(hex, 16) : +n; return c <= 0x10ffff ? String.fromCodePoint(c) : whole; })\n    .replace(/&([a-z])(grave|acute|circ|tilde|uml|ring|cedil);/gi, (_, letter, accent) => (letter + ACCENTS[accent.toLowerCase()]).normalize('NFC'))\n    .replace(/&(\\w+);/g, (whole, name) => (Object.hasOwn(SIGNS, name) ? SIGNS[name] : whole))\n    .replace(/[^\\S\\n]+/g, ' ').replace(/ ?\\n ?/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();\n}\n\n// Only what the next steps need. Everything else, attachments too, is dropped here.\nconst { id, threadId, date, from, replyTo, subject } = $json;\nreturn { json: {\n  id, threadId,\n  date: date ?? new Date().toISOString(),  // Oldest first stops the run when no email has a date\n  later_email: threadId !== id,\n  from_email: replyTo?.value?.[0]?.address || from?.value?.[0]?.address || '',\n  subject: subject ?? '',\n  body: plainText($json),\n} };\n"
+      },
+      "notes": "n8n leaves some HTML emails without text and glues table cells together. This step repairs both and keeps only what the next steps need. The function is the same as in src/plain-text.js."
+    },
+    {
+      "id": "4004",
+      "name": "Oldest first",
+      "type": "n8n-nodes-base.sort",
+      "typeVersion": 1,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "type": "simple",
+        "sortFieldsUi": {
+          "sortField": [
+            {
+              "fieldName": "date",
+              "order": "ascending"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "notes": "When a customer writes twice, the newest email is saved last and wins."
+    },
+    {
+      "id": "4005",
+      "name": "One email at a time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        976,
+        0
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "notes": "Each email is finished before the next one starts, so one bad email never touches the others."
+    },
+    {
+      "id": "4006",
+      "name": "Read the email",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1232,
+        16
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "notes": "The AI copies the details, plain code checks them. See the workflow Read quote emails.",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "4007",
+      "name": "What is it?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        1456,
+        0
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "Quote request",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "combinator": "or",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.outcome }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "ready"
+                  },
+                  {
+                    "leftValue": "={{ $json.outcome }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "ask"
+                  }
+                ]
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "Not a quote",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.outcome }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "not_a_quote"
+                  }
+                ]
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "A person",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.outcome }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "person"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "A step failed"
+        }
+      }
+    },
+    {
+      "id": "4009",
+      "name": "Label: Not a quote",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        624
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "addLabels",
+        "messageId": "={{ $('One email at a time').item.json.id }}",
+        "labelIds": []
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput",
+      "notes": "When a label cannot be added, the email gets Needs a person instead. So one bad label never blocks the emails after it, and no second draft is made."
+    },
+    {
+      "id": "4008",
+      "name": "Find the request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1760,
+        -48
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.airtable.com/v0/appYOURBASEID/Requests",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filterByFormula",
+              "value": "={Conversation} = '{{ $('One email at a time').item.json.threadId }}'"
+            },
+            {
+              "name": "maxRecords",
+              "value": "1"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "notes": "Is this conversation already a row in Airtable? Change the base id here and in the two Save steps.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "4010",
+      "name": "Is the first email there?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1984,
+        -48
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.records.length > 0 ? $json.records[0].fields?.Status === 'New' && $json.records[0].fields.Conversation === $('One email at a time').item.json.threadId : !$('One email at a time').item.json.later_email }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ]
+        },
+        "options": {}
+      },
+      "notes": "Yes for a new request, and for one that is in Airtable with the status New. No when Airtable answers with another conversation, when you have changed the status, so your row stays as it is, or when a person handled the first email. Then a person gets this one too."
+    },
+    {
+      "id": "4011",
+      "name": "Save the customer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2256,
+        -64
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "https://api.airtable.com/v0/appYOURBASEID/Customers",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ performUpsert: { fieldsToMergeOn: ['Email'] }, records: [{ fields: { Email: $('Read the email').item.json.from_email.toLowerCase() } }] }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "notes": "One row per email address: Airtable finds the row with this address or makes a new one, and answers with what is in it. Small letters, because for Airtable Dana@ and dana@ are two people. When this fails, the next two steps have nothing to work with and fail too. Is everything saved? reports it.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "4021",
+      "name": "Fill the empty cells",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2480,
+        -64
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "https://api.airtable.com/v0/appYOURBASEID/Customers",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ performUpsert: { fieldsToMergeOn: ['Email'] }, records: $json.records.filter((row) => row.fields.Email === $('Read the email').item.json.from_email.toLowerCase()).map((row) => ({ fields: { Email: row.fields.Email, Name: row.fields.Name ? undefined : $('Read the email').item.json.contact_name ?? undefined, Company: row.fields.Company ? undefined : $('Read the email').item.json.company ?? undefined } })) }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "notes": "Adds the name and the company from the email, but only where the cell is empty. What you typed stays. It finds the customer by email address, so it can never write in the row of somebody else.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "4012",
+      "name": "Save the request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2704,
+        -64
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "https://api.airtable.com/v0/appYOURBASEID/Requests",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ performUpsert: { fieldsToMergeOn: ['Conversation'] }, records: [{ fields: { Conversation: $('One email at a time').item.json.threadId, Details: ($('Read the email').item.json.outcome === 'ready' ? 'Ready for a price' : 'Waiting for an answer from the customer') + '\\n' + $('Read the email').item.json.summary, Customer: [...new Set([...($('Find the request').item.json.records[0]?.fields.Customer ?? []), [$('Save the customer').item.json.records].find((rows) => rows.length === 1 && rows[0].fields.Email === $('Read the email').item.json.from_email.toLowerCase() && !$json.records?.some((row) => row.fields?.Email === rows[0].fields.Email && row.id !== rows[0].id))[0].id])], ...($('Find the request').item.json.records[0] ? {} : { Request: ($('Read the email').item.json.company ?? $('Read the email').item.json.contact_name ?? $('Read the email').item.json.from_email) + ': ' + ($('One email at a time').item.json.subject || 'Quote request'), Status: 'New' }) } }] }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "notes": "One conversation is one row. The first email makes the row, a later one only updates the details, and only while the status is New. It only links a customer with the address of this email, and not when the two steps before it name two different rows. New must be one of the choices in the column Status.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "4022",
+      "name": "Is everything saved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2928,
+        -64
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.records?.length === 1 && Boolean($json.records[0].id) && $json.records[0].fields?.Conversation === $('One email at a time').item.json.threadId }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            },
+            {
+              "leftValue": "={{ [...($json.records?.[0]?.fields?.Customer ?? [])].sort().join() === [...new Set([...($('Find the request').item.json.records[0]?.fields.Customer ?? []), $('Save the customer').item.json.records?.[0]?.id])].sort().join() }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            },
+            {
+              "leftValue": "={{ $('Fill the empty cells').item.json.records?.[0]?.fields?.Email === $('Read the email').item.json.from_email.toLowerCase() }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            },
+            {
+              "leftValue": "={{ Boolean($('Fill the empty cells').item.json.records?.[0]?.fields?.Name || !$('Read the email').item.json.contact_name) && Boolean($('Fill the empty cells').item.json.records?.[0]?.fields?.Company || !$('Read the email').item.json.company) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ]
+        },
+        "options": {}
+      },
+      "notes": "Airtable can say yes and save nothing. So this step reads the answers: one request with this conversation, linked to exactly the customers we sent, and one customer with this address, a name and a company if the email has them. If anything is off, a person gets the email and you get a message."
+    },
+    {
+      "id": "4013",
+      "name": "Write a draft reply",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        3184,
+        -64
+      ],
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "=Re: {{ $('One email at a time').item.json.subject.replace(/^\\s*re:\\s*/i, '') }}",
+        "emailType": "text",
+        "message": "={{ $('Read the email').item.json.reply }}",
+        "options": {
+          "sendTo": "={{ $('Read the email').item.json.from_email }}",
+          "replyTo": "quotes@example.com",
+          "threadId": "={{ $('One email at a time').item.json.threadId }}"
+        }
+      },
+      "notes": "Only a draft. A person reads it and presses send.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "4015",
+      "name": "Label: Draft ready",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        3440,
+        144
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "addLabels",
+        "messageId": "={{ $('One email at a time').item.json.id }}",
+        "labelIds": []
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput",
+      "notes": "When a label cannot be added, the email gets Needs a person instead. So one bad label never blocks the emails after it, and no second draft is made."
+    },
+    {
+      "id": "4016",
+      "name": "Label: Needs a person",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        3440,
+        384
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "addLabels",
+        "messageId": "={{ $('One email at a time').item.json.id }}",
+        "labelIds": []
+      },
+      "notes": "Tricky emails and everything the AI is not sure about. When this label cannot be added, the emails after it still get their turn, and the run ends with a message to you.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "4017",
+      "name": "Label: A step failed",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        3440,
+        624
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "addLabels",
+        "messageId": "={{ $('One email at a time').item.json.id }}",
+        "labelIds": []
+      },
+      "notes": "Also uses the label Needs a person. Every kind of failure ends here, so no email is lost.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "4018",
+      "name": "A step failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        3664,
+        624
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "One email could not be finished. It has the label Needs a person. The next run reads the others."
+      },
+      "notes": "Stops the run, and that starts the workflow Tell me when it breaks. The emails after this one have no label yet, so the next run reads them."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.error !== undefined }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Did a label fail?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.3,
+      "position": [
+        1232,
+        -240
+      ],
+      "id": "4019",
+      "notes": "All emails had their turn. Only the ones that could not get the label Needs a person go on."
+    },
+    {
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "An email could not get the label Needs a person. Look in Gmail if the label is still there. The other emails were handled, and this one is read again in the next run."
+      },
+      "name": "A label is missing",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1456,
+        -240
+      ],
+      "id": "4020",
+      "notes": "Stops the run, and that starts the workflow Tell me when it breaks."
+    }
+  ],
+  "connections": {
+    "New email": {
+      "main": [
+        [
+          {
+            "node": "Find emails not done yet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Oldest first": {
+      "main": [
+        [
+          {
+            "node": "One email at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the email": {
+      "main": [
+        [
+          {
+            "node": "What is it?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "What is it?": {
+      "main": [
+        [
+          {
+            "node": "Find the request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: Not a quote",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: Needs a person",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: A step failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write a draft reply": {
+      "main": [
+        [
+          {
+            "node": "Label: Draft ready",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: A step failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Label: Draft ready": {
+      "main": [
+        [
+          {
+            "node": "One email at a time",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: A step failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One email at a time": {
+      "main": [
+        [
+          {
+            "node": "Did a label fail?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read the email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Label: Needs a person": {
+      "main": [
+        [
+          {
+            "node": "One email at a time",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "One email at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Label: Not a quote": {
+      "main": [
+        [
+          {
+            "node": "One email at a time",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: A step failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find emails not done yet": {
+      "main": [
+        [
+          {
+            "node": "Make plain text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make plain text": {
+      "main": [
+        [
+          {
+            "node": "Oldest first",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Label: A step failed": {
+      "main": [
+        [
+          {
+            "node": "A step failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 3 hours": {
+      "main": [
+        [
+          {
+            "node": "Find emails not done yet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find the request": {
+      "main": [
+        [
+          {
+            "node": "Is the first email there?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: A step failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is the first email there?": {
+      "main": [
+        [
+          {
+            "node": "Save the customer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: Needs a person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save the customer": {
+      "main": [
+        [
+          {
+            "node": "Fill the empty cells",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save the request": {
+      "main": [
+        [
+          {
+            "node": "Is everything saved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Did a label fail?": {
+      "main": [
+        [
+          {
+            "node": "A label is missing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fill the empty cells": {
+      "main": [
+        [
+          {
+            "node": "Save the request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is everything saved?": {
+      "main": [
+        [
+          {
+            "node": "Write a draft reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: A step failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionTimeout": 280,
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "nodeGroups": [
+    {
+      "id": "group-0",
+      "name": "Collect new emails",
+      "description": "Finds emails without one of the three labels, makes them plain text and puts the oldest first.",
+      "nodeIds": [
+        "4002",
+        "4003",
+        "4004"
+      ]
+    },
+    {
+      "id": "group-1",
+      "name": "Save in Airtable",
+      "description": "One row per customer, one row per conversation, linked. What you typed about a customer stays. Safe to run twice.",
+      "nodeIds": [
+        "4011",
+        "4021",
+        "4012",
+        "4022"
+      ]
+    }
+  ]
+}

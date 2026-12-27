@@ -1,0 +1,150 @@
+{
+  "name": "Set up (run once)",
+  "nodes": [
+    {
+      "id": "3000",
+      "name": "Run once",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "3001",
+      "name": "Three label names",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return ['Quotes/Draft ready', 'Quotes/Needs a person', 'Quotes/Not a quote'].map((name) => ({ json: { name } }));"
+      }
+    },
+    {
+      "id": "3002",
+      "name": "Make the Gmail labels",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "resource": "label",
+        "operation": "create",
+        "name": "={{ $json.name }}",
+        "options": {}
+      },
+      "notes": "An error here only means that the label is already there.",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "3003",
+      "name": "Make the Customers table",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        672,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.airtable.com/v0/meta/bases/appYOURBASEID/tables",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"name\": \"Customers\",\n  \"fields\": [\n    {\n      \"name\": \"Email\",\n      \"type\": \"singleLineText\"\n    },\n    {\n      \"name\": \"Name\",\n      \"type\": \"singleLineText\"\n    },\n    {\n      \"name\": \"Company\",\n      \"type\": \"singleLineText\"\n    },\n    {\n      \"name\": \"Phone\",\n      \"type\": \"phoneNumber\"\n    }\n  ]\n}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "notes": "Replace appYOURBASEID with the id of your base, here and in the next step.",
+      "executeOnce": true,
+      "onError": "stopWorkflow"
+    },
+    {
+      "id": "3004",
+      "name": "Make the Requests table",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        896,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.airtable.com/v0/meta/bases/appYOURBASEID/tables",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: 'Requests', fields: [\n  { name: 'Request', type: 'singleLineText' },\n  { name: 'Status', type: 'singleSelect', options: { choices: [{ name: 'New' }, { name: 'Price sent' }, { name: 'Won' }, { name: 'Lost' }] } },\n  { name: 'Details', type: 'multilineText' },\n  { name: 'Customer', type: 'multipleRecordLinks', options: { linkedTableId: $json.id } },\n  { name: 'Conversation', type: 'singleLineText', description: 'Filled by the workflow. Keeps one email conversation on one row.' }\n] }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "notes": "Conversation is what stops double rows, so never change or empty that column. Add any other columns you like.",
+      "onError": "stopWorkflow"
+    }
+  ],
+  "connections": {
+    "Run once": {
+      "main": [
+        [
+          {
+            "node": "Three label names",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Three label names": {
+      "main": [
+        [
+          {
+            "node": "Make the Gmail labels",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make the Gmail labels": {
+      "main": [
+        [
+          {
+            "node": "Make the Customers table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make the Customers table": {
+      "main": [
+        [
+          {
+            "node": "Make the Requests table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

@@ -1,0 +1,114 @@
+{
+  "name": "Set up (run once)",
+  "nodes": [
+    {
+      "id": "3000",
+      "name": "Run once",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "3001",
+      "name": "Three label names",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return ['Quotes/Draft ready', 'Quotes/Needs a person', 'Quotes/Not a quote'].map((name) => ({ json: { name } }));"
+      }
+    },
+    {
+      "id": "3002",
+      "name": "Make the Gmail labels",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "resource": "label",
+        "operation": "create",
+        "name": "={{ $json.name }}",
+        "options": {}
+      },
+      "notes": "An error here only means that the label is already there.",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "3003",
+      "name": "Make the HubSpot deal field",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        672,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/properties/deals",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"name\": \"quote_thread_id\",\n  \"label\": \"Quote email conversation\",\n  \"description\": \"Filled by the quote email workflow. Keeps one email conversation on one deal.\",\n  \"groupName\": \"dealinformation\",\n  \"type\": \"string\",\n  \"fieldType\": \"text\",\n  \"hasUniqueValue\": true\n}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "notes": "hasUniqueValue is what stops double deals. Green, or an error that says the property already exists: fine. Any other error: the key or its rights are wrong.",
+      "executeOnce": true,
+      "onError": "stopWorkflow"
+    }
+  ],
+  "connections": {
+    "Run once": {
+      "main": [
+        [
+          {
+            "node": "Three label names",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Three label names": {
+      "main": [
+        [
+          {
+            "node": "Make the Gmail labels",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make the Gmail labels": {
+      "main": [
+        [
+          {
+            "node": "Make the HubSpot deal field",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

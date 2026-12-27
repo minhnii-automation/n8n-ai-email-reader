@@ -1,0 +1,123 @@
+{
+  "name": "Tell me when it breaks",
+  "nodes": [
+    {
+      "id": "1000",
+      "name": "A run stopped",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "1001",
+      "name": "Every morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        208
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9,
+              "triggerAtMinute": 15
+            }
+          ]
+        }
+      },
+      "notes": "For problems that make no error, for example when the inbox workflow is switched off or n8n cuts off a run that takes too long. At 9:15, just after the 9:03 run of Every 3 hours, so an email that this run can still finish does not raise an alarm."
+    },
+    {
+      "id": "1002",
+      "name": "Is an email still waiting?",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        224,
+        208
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 1,
+        "simple": true,
+        "filters": {
+          "q": "to:quotes@example.com -from:me newer_than:7d older_than:1d -label:quotes-draft-ready -label:quotes-needs-a-person -label:quotes-not-a-quote",
+          "readStatus": "both"
+        }
+      },
+      "notes": "An email without a label after a whole day. Normally there is none, and then nothing is sent.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "1003",
+      "name": "Send an alert",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        480,
+        96
+      ],
+      "parameters": {
+        "authentication": "webhook",
+        "operation": "sendLegacy",
+        "content": "={{ $json.workflow ? `${$json.workflow.name} needs a look. It stopped at: ${$json.execution?.lastNodeExecuted ?? 'the start'}. No email is lost: each one has a label or is read again in the next run. ${$json.execution?.url ?? ''}` : 'A quote email has been waiting for more than a day. Please check that the workflow Quote emails to CRM is switched on, and look at its last runs.' }}",
+        "options": {}
+      },
+      "notes": "Names the step only. The error text and the email can hold customer details, so they are left out.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "A run stopped": {
+      "main": [
+        [
+          {
+            "node": "Send an alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every morning": {
+      "main": [
+        [
+          {
+            "node": "Is an email still waiting?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is an email still waiting?": {
+      "main": [
+        [
+          {
+            "node": "Send an alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
