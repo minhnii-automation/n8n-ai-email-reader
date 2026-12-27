@@ -1,2 +1,4 @@
+# Keep the line endings on Windows too
+* text=auto eol=lf
 # Count the n8n workflow files in the language bar
 workflows/**/*.json linguist-detectable
