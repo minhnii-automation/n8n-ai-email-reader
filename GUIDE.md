@@ -42,6 +42,16 @@
 
 **6. Check.** Send one email **from another mailbox** to your address (your own emails are skipped). Write in the text, not only in the subject: "Can you quote 300 boxes to Leeds?" At the bottom, press the arrow next to **Execute**, choose *Every 3 hours* and press it. You should see one customer, one request, one draft that asks for the date, and the label *Quotes/Draft ready*. Press it again: nothing new. Then test the alarm: open `1-tell-me-when-it-breaks`, press the arrow next to **Execute**, choose *From A run stopped* and press it. A message about an "Example Workflow" must arrive in Discord. This checks the Discord link, not whether the error workflow is selected in step 4, so look there once more. Then publish `4-quote-emails-to-crm`.
 
+## What it does with an email
+
+- **The AI only reads.** It says what kind of email it is and copies out the words. It may not calculate or guess, and code decides what happens next.
+- **No proof, no fact.** A name, amount, place or date that is not in the email, word for word, is thrown away. What is needed for a price is asked for. If an amount seems to belong to another product in the list, a person gets the email.
+- **Table cells stay apart.** n8n alone turned a table row "size 10, 200 pieces" into "10200" and left some HTML emails empty. One small step repairs that first.
+- **When in doubt, a person.** The workflow looks for orders to the AI (it caught 25 of 26), details that are only in an attachment, requests passed on by a colleague and messages from no-reply addresses. Those get no automatic draft.
+- **No email is lost.** Every email ends with one of three labels. One without a label is picked up again in the next runs, for up to 7 days. If a step fails, a person gets that email, you get one message, and the others wait for the next run.
+- **No double rows.** One conversation is one request, one email address is one customer. Airtable gets the number of the conversation each time and updates the row that has it.
+- **What you typed stays.** In *Customers*, an email only fills a *Name* or *Company* that is still empty. *Phone* is never written. While a request is *New*, a later email updates its details and leaves the status and name alone. Once you change the status, later emails go to a person and the row is not touched.
+
 ## Every day
 
 | Label | What it means | What you do |
@@ -82,7 +92,7 @@ The last three need Python 3.12 and a local n8n. Set `N8N_BIN` to the n8n launch
 ## Change it
 
 - **Other questions or products:** the list of facts is in *AI copies the details* (workflow 2). The questions and the text of the reply are in *Check and decide*. `src/check.js` holds the same code with its tests, and `src/plain-text.js` the code of *Make plain text*. Change both places, but keep the last lines in the n8n step: they hand the result on and are not in the file. Run the tests again, then publish.
-- **Another AI model:** replace the step *Claude*. Score it again, the numbers in the README are for Claude Haiku 5.5 only.
+- **Another AI model:** replace the step *Claude*. Score it again, the numbers in `TEST-RESULTS.md` are for Claude Haiku 5.5 only.
 - **More columns in Airtable:** add as many as you like. The workflow only writes to *Email*, *Name*, *Company*, *Request*, *Status*, *Details*, *Customer* and *Conversation*. Do not rename those, and keep the choice *New* in *Status*.
 - **HubSpot:** see below.
 - **Another CRM:** replace *Find the request*, *Save the customer*, *Fill the empty cells* and *Save the request*, and change the questions in *Is everything saved?* to what your CRM answers. Keep two rules: save by a fixed id so nothing doubles, and send failures to *Label: A step failed*.
